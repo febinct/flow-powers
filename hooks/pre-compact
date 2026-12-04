@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# PreCompact hook for flow-powers.
+# Fires before context compaction to preserve in-flight state in the bound flow
+# task's updates/ directory.
+#
+# Behaviour:
+#   - Silent no-op (empty stdout, exit 0) when unbound or `flow` is missing.
+#   - Never fatal (always exits 0).
+#   - Calls `flow checkpoint` when supported (Facets-cloud/flow#72 / PR #73);
+#     otherwise emits compaction preservation guidance pointing at
+#     `updates/YYYY-MM-DD-precompact-checkpoint.md`.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=flow-lib.sh
+source "$HERE/flow-lib.sh"
+
+fp_read_hook_stdin
+fp_load_task
+
+# Silent no-op when this session is not bound to a flow task.
+if [ "${TASK_BOUND:-0}" -ne 1 ]; then
+  exit 0
+fi
+
+TODAY="$(date +%Y-%m-%d 2>/dev/null || printf 'YYYY-MM-DD')"
+if [ -n "$TASK_UPDATES_DIR" ]; then
+  CKPT_PATH="${TASK_UPDATES_DIR}/${TODAY}-precompact-checkpoint.md"
+else
+  CKPT_PATH="updates/${TODAY}-precompact-checkpoint.md"
+fi
+
+# 1. Preferred path: invoke `flow checkpoint` directly (Facets-cloud/flow#72 / PR #73).
+if fp_flow_supports_checkpoint; then
+  if fp_run_flow_with_session checkpoint "$TASK_SLUG" >/dev/null 2>&1; then
+    fp_emit_context "PreCompact" "flow-powers PreCompact: saved progress checkpoint for bound task '${TASK_SLUG}' via flow checkpoint."
+    exit 0
+  fi
+fi
+
+# 2. Fallback path: `flow checkpoint` is not yet installed (or failed).
+# Emit compaction guidance asking the model / compaction summary to preserve
+# in-flight state and write ${CKPT_PATH} (before compacting if a turn is
+# available, or immediately on post-compact resume).
+read -r -d '' MSG <<EOF || true
+flow-powers PreCompact (bound task: ${TASK_SLUG}): preserve in-flight state across compaction and write ${CKPT_PATH} (before compacting if possible, or as the first step after compaction) covering:
+- What is in flight (including running background jobs and their PIDs or commands)
+- The next concrete step
+- Open decisions waiting on the user
+- Standing constraints set by the user
+EOF
+
+fp_emit_context "PreCompact" "$MSG"
+exit 0

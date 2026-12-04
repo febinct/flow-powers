@@ -79,6 +79,10 @@ reads the transcript). No bind → no lifecycle, no memory.
 - The bind auto-injects the brief + KB. **That is your warm start — read it, do
   not cold-start.** If the brief links a plan with unchecked `- [ ]` steps, hand
   superpowers the plan and resume mid-execution.
+- **After context compaction:** read the latest checkpoint note pointed to by
+  the `SessionStart` (`compact`) hook *before* relying on the compaction
+  summary alone — it preserves running background jobs, the next concrete step,
+  open decisions, and standing user constraints.
 
 ### 2. Build — superpowers (let it drive)
 Hand control to superpowers and stay out of its way. **Which chain it runs
@@ -119,6 +123,16 @@ Get paths from `flow show task <slug>`; don't reconstruct them.
   (*"<phase> ✅ tests green, review clean — <what shipped>"*). These + the plan's
   `- [ ]` checkboxes are what let a parked task resume cleanly, mitigating
   superpowers' ~15-20 min session ceiling. Park freely.
+- **Before context compaction (`PreCompact` hook):** `hooks/pre-compact` runs
+  automatically on bound sessions. When `flow checkpoint` is installed
+  (`Facets-cloud/flow#72`), it writes the checkpoint file out-of-band before
+  compaction; until then, it emits preservation guidance so compaction (or your
+  first turn right after compaction) writes
+  `updates/YYYY-MM-DD-precompact-checkpoint.md` covering:
+  - what is in flight (including background jobs and their PIDs or commands),
+  - the next concrete step,
+  - open decisions waiting on the user,
+  - standing constraints set by the user.
 
 ### 4. Close & compound — flow (turn the flywheel)
 After `finishing-a-development-branch` merges/PRs the work:

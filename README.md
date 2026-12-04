@@ -119,8 +119,9 @@ check / inspect / svg / examples / demo / doctor`. Requires `node` ≥18.
 /plugin install flow-powers@flow-powers
 ```
 
-Gets you all three skills and the SessionStart hook. This path does **not** wire
-the ambient stack (context-mode / LSP / Playwright) — for that, use Option B.
+Gets you all three skills and the `SessionStart` + `PreCompact` hooks. This path
+does **not** wire the ambient stack (context-mode / LSP / Playwright) — for that,
+use Option B.
 
 > Use the full **HTTPS URL**, not the `febinct/flow-powers` shorthand — the
 > shorthand resolves to SSH and fails without SSH keys; the `.git` URL clones
@@ -133,8 +134,8 @@ git clone --recurse-submodules https://github.com/febinct/flow-powers && cd flow
 ./install.sh
 ```
 
-`install.sh` symlinks every skill, registers the SessionStart hook, then
-best-effort wires the stack: adds the context-mode + claude-code-lsps
+`install.sh` symlinks every skill, registers the `SessionStart` and `PreCompact`
+hooks, then best-effort wires the stack: adds the context-mode + claude-code-lsps
 marketplaces, installs context-mode + an LSP set (override `FLOW_POWERS_LSPS`,
 or `""` to skip), adds the Playwright MCP at user scope
 (`FLOW_POWERS_PLAYWRIGHT=0` to skip), auto-installs `gopls` when Go is present,
@@ -156,7 +157,8 @@ flow-powers/
 │   ├── duckdb-analysis/          SQL over data files via a bundled DuckDB uv tool
 │   └── arch-diagram-builder/     JSON IR → self-contained themeable HTML diagram
 │                                 (engine.mjs, diagram.mjs, template.html, examples/)
-├── hooks/                        session-start (pointer + LSP warning), lsp-doctor, hooks.json
+├── hooks/                        session-start (pointer + compact resume + LSP),
+│                                 pre-compact, flow-lib.sh, lsp-doctor, hooks.json
 ├── .claude-plugin/               plugin.json + marketplace.json (makes the repo installable)
 ├── install.sh                    idempotent installer (skills, hook, stack, backups)
 ├── docs/                         HOW-IT-WORKS.md, DESIGN.md, diagrams/
@@ -172,16 +174,25 @@ never the vendored copies. Update with `git submodule update --remote`.
 <details>
 <summary><b>Hooks</b></summary>
 
-flow-powers registers **one** hook of its own — a **SessionStart** hook
-(`hooks/session-start`, wired via `hooks/hooks.json`, matcher `startup|clear|compact`).
-On each fire it:
+flow-powers registers **two** hooks of its own (wired via `hooks/hooks.json` and
+`install.sh`):
 
-- injects a short pointer telling the session to run the `flow-powers` skill;
-- folds in a readiness warning from `hooks/lsp-doctor` when an enabled LSP's
-  server binary is missing from PATH — so a dead LSP surfaces instead of failing
-  silently;
-- emits the shape the host consumes: `hookSpecificOutput` for Claude Code,
-  `additional_context` for Cursor, top-level `additionalContext` otherwise.
+- **`SessionStart`** (`hooks/session-start`, matcher `startup|resume|clear|compact`):
+  - injects a short pointer telling the session to run the `flow-powers` skill;
+  - on `compact`, points directly to the latest checkpoint note in `updates/` so
+    the session resumes from durable state rather than the lossy compaction
+    summary alone;
+  - folds in a readiness warning from `hooks/lsp-doctor` when an enabled LSP's
+    server binary is missing from PATH — so a dead LSP surfaces instead of failing
+    silently;
+  - emits the shape the host consumes: `hookSpecificOutput` for Claude Code,
+    `additional_context` for Cursor, top-level `additionalContext` otherwise.
+- **`PreCompact`** (`hooks/pre-compact`, matcher `manual|auto`):
+  - silent no-op (exit 0) when unbound or `flow` is unavailable; never fatal;
+  - when bound, invokes `flow checkpoint` (once `Facets-cloud/flow#72` lands) or
+    emits preservation guidance for `updates/YYYY-MM-DD-precompact-checkpoint.md`
+    (in-flight work + background jobs/PIDs, next concrete step, open decisions,
+    standing user constraints).
 
 `hooks/lsp-doctor` is a helper you can also run directly — it checks every
 enabled LSP's server binary and prints fix commands. It is not a registered hook.

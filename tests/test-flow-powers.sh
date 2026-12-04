@@ -322,6 +322,132 @@ for m in flow superpowers context-mode claude-code-lsps playwright-mcp; do
 done
 [ "$allfound" = 1 ] && ok "X all 5 submodules in .gitmodules" || no "X submodules"
 
+echo "== PreCompact hook & post-compaction resume =="
+PRECOMPACT="$REPO/hooks/pre-compact"
+bash -n "$REPO/hooks/flow-lib.sh" "$HOOK" "$PRECOMPACT" && ok "PC0 hook scripts pass bash -n" || no "PC0 bash -n"
+
+python3 - "$REPO/hooks/hooks.json" <<'PY' && ok "PC1 hooks.json declares SessionStart (with resume) + PreCompact" || no "PC1 hooks.json"
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d.get("hooks", {})
+assert "SessionStart" in h and "PreCompact" in h, list(h.keys())
+assert "resume" in h["SessionStart"][0].get("matcher", ""), h["SessionStart"]
+PY
+
+if [ -f "$TMP/L/settings.json" ]; then
+  python3 - "$TMP/L/settings.json" <<'PY' && ok "PC2 install.sh registers SessionStart (with resume) + PreCompact" || no "PC2 install.sh"
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d.get("hooks", {})
+assert len(h.get("SessionStart", [])) == 1 and "resume" in h["SessionStart"][0].get("matcher", ""), h.get("SessionStart")
+assert len(h.get("PreCompact", [])) == 1, h.get("PreCompact")
+PY
+  bak_before="$(ls -1 "$TMP/L"/settings.json.bak.* 2>/dev/null | wc -l | tr -d ' ')"
+  CLAUDE_CONFIG_DIR="$TMP/L" PATH="/usr/bin:/bin" bash "$REPO/install.sh" >/dev/null 2>&1
+  bak_after="$(ls -1 "$TMP/L"/settings.json.bak.* 2>/dev/null | wc -l | tr -d ' ')"
+  python3 - "$TMP/L/settings.json" <<'PY' && [ "$bak_before" = "$bak_after" ] && ok "PC2b install.sh idempotent (no spurious backup)" || no "PC2b idempotent"
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d.get("hooks", {})
+assert len(h.get("SessionStart", [])) == 1 and len(h.get("PreCompact", [])) == 1, h
+PY
+else
+  no "PC2 settings.json not created by install.sh"
+fi
+
+# Controllable mock `flow` binary in $TMP/mockbin
+MBIN="$TMP/mockbin"; mkdir -p "$MBIN"
+MLOG="$TMP/mock_flow.log"
+cat > "$MBIN/flow" <<'MOCK'
+#!/usr/bin/env bash
+set -uo pipefail
+LOG="${MOCK_FLOW_LOG:-/dev/null}"
+echo "CALL: $* (sid=${CLAUDE_CODE_SESSION_ID:-})" >> "$LOG"
+if [ $# -eq 0 ]; then
+  echo "flow — mock CLI"
+  echo "  flow show task [<ref>]"
+  [ "${MOCK_HAS_CHECKPOINT:-0}" = "1" ] && echo "  flow checkpoint [<ref>]"
+  exit 0
+fi
+case "$1" in
+  show)
+    shift; [ "${1:-}" = "task" ] && shift
+    if [ -z "${1:-}" ]; then
+      [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "${MOCK_BOUND:-0}" = "1" ] || exit 1
+    fi
+    [ -n "${MOCK_SHOW_FILE:-}" ] && [ -f "$MOCK_SHOW_FILE" ] && { cat "$MOCK_SHOW_FILE"; exit 0; }
+    exit 1
+    ;;
+  checkpoint)
+    shift
+    [ "${MOCK_CHECKPOINT_FAIL:-0}" = "1" ] && exit 1
+    echo "checkpointed $*"
+    exit 0
+    ;;
+esac
+exit 1
+MOCK
+chmod +x "$MBIN/flow"
+MPATH="$MBIN:/usr/bin:/bin:/usr/sbin:$BIN"
+
+TASKDIR="$TMP/my task dir"; mkdir -p "$TASKDIR/updates"
+BRIEF="$TASKDIR/brief.md"; echo "# brief" > "$BRIEF"
+SHOWF="$TMP/show.txt"
+printf 'slug:          my-task\nstatus:        in-progress\nbrief:         %s\nupdates:       (none)\n' "$BRIEF" > "$SHOWF"
+
+# PC3: unbound -> silent no-op exit 0
+out="$(CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=0 "${CCENV[@]}" "$PRECOMPACT" </dev/null 2>&1)"; rc=$?
+[ -z "$out" ] && [ $rc -eq 0 ] && ok "PC3 PreCompact unbound -> silent no-op exit 0" || no "PC3" "$out (rc=$rc)"
+
+# PC3b: flow missing from PATH -> silent no-op exit 0
+out="$(CLAUDE_CONFIG_DIR="$TMP/A" PATH="/usr/bin:/bin" "${CCENV[@]}" "$PRECOMPACT" </dev/null 2>&1)"; rc=$?
+[ -z "$out" ] && [ $rc -eq 0 ] && ok "PC3b PreCompact without flow binary -> silent exit 0" || no "PC3b" "$out (rc=$rc)"
+
+# PC4: bound via stdin JSON, no flow checkpoint -> valid Claude JSON with systemMessage + checklist
+out="$(printf '{"session_id":"sid-42","trigger":"auto"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" MOCK_HAS_CHECKPOINT=0 \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$PRECOMPACT" 2>&1)"; rc=$?
+valid_json "$out" && has '"systemMessage"' "$out" && ! has '"hookSpecificOutput"' "$out" \
+  && has "precompact-checkpoint.md" "$out" && has "background jobs" "$out" && has "next concrete step" "$out" \
+  && has "Open decisions" "$out" && has "Standing constraints" "$out" && [ $rc -eq 0 ] \
+  && ok "PC4 PreCompact fallback: valid Claude JSON + checkpoint fields (via stdin session_id)" || no "PC4" "$out (rc=$rc)"
+
+# PC5: bound, flow checkpoint supported -> invokes flow checkpoint
+: > "$MLOG"
+out="$(printf '{"session_id":"sid-42","trigger":"manual"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" MOCK_FLOW_LOG="$MLOG" \
+    MOCK_HAS_CHECKPOINT=1 env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$PRECOMPACT" 2>&1)"; rc=$?
+valid_json "$out" && grep -q 'CALL: checkpoint my-task (sid=sid-42)' "$MLOG" && [ $rc -eq 0 ] \
+  && ok "PC5 PreCompact invokes flow checkpoint when supported" || no "PC5" "$out | $(cat "$MLOG")"
+
+# PC6: flow checkpoint fails -> non-fatal exit 0 + fallback guidance
+out="$(printf '{"session_id":"sid-42","trigger":"auto"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    MOCK_HAS_CHECKPOINT=1 MOCK_CHECKPOINT_FAIL=1 env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$PRECOMPACT" 2>&1)"; rc=$?
+valid_json "$out" && has "precompact-checkpoint.md" "$out" && [ $rc -eq 0 ] \
+  && ok "PC6 PreCompact non-fatal fallback when flow checkpoint fails" || no "PC6" "$out (rc=$rc)"
+
+# PC7: SessionStart(compact) points to latest *checkpoint*.md (including paths with spaces)
+CKPT_FILE="$TASKDIR/updates/2026-12-04-precompact-checkpoint.md"
+echo "# ckpt" > "$CKPT_FILE"
+out="$(printf '{"session_id":"sid-42","source":"compact"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"; rc=$?
+c="$(ctx "$out")"
+valid_json "$out" && has "Post-compaction resume" "$c" && has "$CKPT_FILE" "$c" && [ $rc -eq 0 ] \
+  && ok "PC7 SessionStart(compact) points to latest checkpoint note (spaces in path)" || no "PC7" "$c"
+
+# PC8: SessionStart(compact) falls back to latest updates/*.md when no checkpoint file exists
+rm -f "$CKPT_FILE"
+NOTE_FILE="$TASKDIR/updates/2026-12-04-phase-1.md"
+echo "# phase 1" > "$NOTE_FILE"
+out="$(printf '{"session_id":"sid-42","source":"compact"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"; rc=$?
+c="$(ctx "$out")"
+valid_json "$out" && has "no precompact checkpoint found" "$c" && has "$NOTE_FILE" "$c" && [ $rc -eq 0 ] \
+  && ok "PC8 SessionStart(compact) falls back to latest updates/*.md" || no "PC8" "$c"
+
 echo ""
 printf 'TOTAL: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

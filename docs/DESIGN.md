@@ -52,7 +52,8 @@ the other.
 | 1 | **Bind & load** | `flow do --here <task>` binds the session and auto-injects brief + KB → superpowers `brainstorming` starts warm | CLI (mandatory) |
 | 2 | **Plan artifact** | `writing-plans` → `docs/superpowers/plans/…md`; brief gets a `**Plan:** …` link | file write |
 | 3 | **Gate trail** | as superpowers clears each task/phase gate → append `updates/YYYY-MM-DD-<phase>.md` (one line) | file write |
-| 4 | **Close & compound** | `finishing-a-development-branch` → `flow done` sweeps transcript into KB → next brainstorm is smarter | CLI |
+| 4 | **Pre-compaction checkpoint** | before compaction → `hooks/pre-compact` calls `flow checkpoint` or emits guidance for `updates/YYYY-MM-DD-precompact-checkpoint.md`; post-compact `SessionStart` points straight to it | `PreCompact` + `SessionStart` (`compact`) hooks |
+| 5 | **Close & compound** | `finishing-a-development-branch` → `flow done` sweeps transcript into KB → next brainstorm is smarter | CLI |
 
 > **Verified by dogfooding.** flow gates the whole task lifecycle on `flow do`:
 > a task can't go `in-progress` and can't be `flow done`-closed without a bound
@@ -89,10 +90,23 @@ checkboxes double as flow's resumable phase state.
   memory to superpowers' discipline at four edges — and otherwise gets out of
   the way.
 
-## Session-limit mitigation
+## Session-limit & compaction mitigation
 
-superpowers' subagent-heavy verification can burn a session in ~15–20 min. The
-mitigation is structural: every gate writes a flow note and the plan encodes
-state as `- [ ]` checkboxes, so a fresh `flow do <task>` resumes mid-plan
-cleanly. Park-and-resume is a feature, not a failure — and it's exactly what
-flow was built for.
+Long sessions hit two boundaries: **session limits** (superpowers'
+subagent-heavy verification can burn a session in ~15–20 min) and **in-session
+context compaction** (where Claude Code summarizes prior turns into a lossy
+summary that drops background jobs, exact next steps, and user constraints).
+
+Both mitigations are structural:
+- **Across sessions:** every gate writes a flow note and the plan encodes state
+  as `- [ ]` checkboxes, so a fresh `flow do <task>` resumes mid-plan cleanly.
+  Park-and-resume is a feature, not a failure — and it's exactly what flow was
+  built for.
+- **Across in-session compactions:** `hooks/pre-compact` invokes `flow checkpoint`
+  out-of-band before compaction (once `Facets-cloud/flow#72` lands) — or, until
+  then, emits preservation guidance for compaction / immediate post-compact
+  capture to `updates/YYYY-MM-DD-precompact-checkpoint.md` (background jobs +
+  PIDs/commands, next concrete step, open decisions, standing user constraints)
+  — and the `SessionStart` (`compact`) hook points the post-compaction turn
+  directly to the latest checkpoint note so it resumes warm, not from the lossy
+  summary alone.

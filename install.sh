@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# flow-powers installer — wires the skill + SessionStart hook into ~/.claude.
+# flow-powers installer — wires skills + SessionStart/PreCompact hooks into ~/.claude.
 # Idempotent. Backs up settings.json before touching it. Targets the INSTALLED
 # flow binary + superpowers plugin; this repo only provides the glue.
 set -euo pipefail
@@ -53,35 +53,45 @@ done
 [ "$skill_count" -eq 0 ] && echo "  ! warning: no skills found under $REPO/skills/*/SKILL.md"
 
 # --- 2. hook scripts executable ---------------------------------------------
-chmod +x "$REPO/hooks/session-start" "$REPO/hooks/lsp-doctor"
+chmod +x "$REPO/hooks/session-start" "$REPO/hooks/pre-compact" "$REPO/hooks/lsp-doctor"
 
-# --- 3. merge SessionStart hook into settings.json (backup + idempotent) -----
-python3 - "$SETTINGS" "$REPO/hooks/session-start" <<'PY'
+# --- 3. merge SessionStart + PreCompact hooks into settings.json ------------
+python3 - "$SETTINGS" "$REPO/hooks/session-start" "$REPO/hooks/pre-compact" <<'PY'
 import json, os, sys, shutil, time
-settings_path, hook_cmd = sys.argv[1], sys.argv[2]
+settings_path, start_cmd, compact_cmd = sys.argv[1], sys.argv[2], sys.argv[3]
 data = {}
 if os.path.exists(settings_path):
-    shutil.copy(settings_path, settings_path + ".bak." + time.strftime("%Y%m%d%H%M%S"))
     with open(settings_path) as f:
         data = json.load(f) or {}
 hooks = data.setdefault("hooks", {})
-starts = hooks.setdefault("SessionStart", [])
-cmd = f'"{hook_cmd}"'
-exists = any(
-    h.get("command") == cmd
-    for entry in starts for h in entry.get("hooks", [])
-)
-if exists:
-    print("  ok: hook already registered")
-else:
-    starts.append({
-        "matcher": "startup|clear|compact",
+
+def ensure_hook(event, matcher, script_path):
+    entries = hooks.setdefault(event, [])
+    cmd = f'"{script_path}"'
+    for entry in entries:
+        if any(h.get("command") == cmd for h in entry.get("hooks", [])):
+            if entry.get("matcher") != matcher:
+                entry["matcher"] = matcher
+                print(f"  ok: {event} hook matcher updated to '{matcher}'")
+                return True
+            print(f"  ok: {event} hook already registered")
+            return False
+    entries.append({
+        "matcher": matcher,
         "hooks": [{"type": "command", "command": cmd, "async": False}],
     })
+    print(f"  ok: {event} hook registered in {settings_path}")
+    return True
+
+changed = False
+changed |= ensure_hook("SessionStart", "startup|resume|clear|compact", start_cmd)
+changed |= ensure_hook("PreCompact", "manual|auto", compact_cmd)
+if changed:
+    if os.path.exists(settings_path):
+        shutil.copy(settings_path, settings_path + ".bak." + time.strftime("%Y%m%d%H%M%S"))
     os.makedirs(os.path.dirname(settings_path), exist_ok=True)
     with open(settings_path, "w") as f:
         json.dump(data, f, indent=2)
-    print(f"  ok: hook registered in {settings_path}")
 PY
 
 # --- 4. productivity stack: context-mode + LSP parser plugins ----------------
