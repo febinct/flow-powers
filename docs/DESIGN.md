@@ -51,13 +51,44 @@ the other.
 |---|---|---|---|
 | 1 | **Bind & load** | `flow do --here <task>` binds the session and auto-injects brief + KB → superpowers `brainstorming` starts warm | CLI (mandatory) |
 | 2 | **Plan artifact** | `writing-plans` → `docs/superpowers/plans/…md`; brief gets a `**Plan:** …` link | file write |
-| 3 | **Gate trail** | as superpowers clears each task/phase gate → append `updates/YYYY-MM-DD-<phase>.md` (one line) | file write |
-| 4 | **Close & compound** | `finishing-a-development-branch` → `flow done` sweeps transcript into KB → next brainstorm is smarter | CLI |
+| 3 | **Gate trail + KB checkpoint** | as superpowers clears each task/phase gate → append `updates/YYYY-MM-DD-<phase>.md` (one line) + run `hooks/kb-checkpoint <slug>` | file write + helper |
+| 4 | **Close & compound** | Finished tasks: `flow done` sweeps transcript into KB. Long-lived tasks: mid-session KB checkpoints (gates, PreCompact, weekly review) keep the KB current without closing | CLI + `hooks/kb-checkpoint` |
 
 > **Verified by dogfooding.** flow gates the whole task lifecycle on `flow do`:
 > a task can't go `in-progress` and can't be `flow done`-closed without a bound
 > session. **Seam 1 binding is the spine, not a convenience.** Notes and KB are
 > **file writes** — there is no `flow note` or `flow kb` subcommand.
+
+## Long-lived tasks (first-class case)
+
+Some tasks are long-lived workstreams — multi-week migrations, ongoing platform
+ops, evolving research tracks — that stay `in-progress` for weeks and rarely or
+never hit `flow done`. If the KB sweep runs **only** at `flow done`, those
+tasks (often the richest source of durable lessons) contribute nothing to the
+KB, and users end up maintaining ad-hoc side KBs outside flow.
+
+flow-powers therefore treats **long-lived tasks** as a first-class case so the
+KB flywheel does not depend on `flow done`:
+
+1. **Phase-gate KB checkpoint** — right next to each progress note, call
+   `hooks/kb-checkpoint <slug>`. Once `Facets-cloud/flow#137` lands (`flow
+   checkpoint --kb` / `flow kb-checkpoint`), it runs flow's mid-session KB
+   sweep directly; until then, it prints a structured checklist to distill
+   durable facts into `~/.flow/kb/*.md` without closing the task.
+2. **PreCompact hook** (see #2) — run the mid-session KB checkpoint before
+   in-session context compaction drops earlier lessons.
+3. **Weekly review** — `hooks/kb-checkpoint --weekly [--days 7] [--run]`
+   scans every task `in-progress` for at least `N` days (default 7, override
+   via `--days` or `FLOW_POWERS_LONG_LIVED_DAYS`) or tagged `long-lived`, and
+   sweeps (or lists for review) their durable lessons into `~/.flow/kb/`. Can
+   be run manually or scheduled autonomously via a `flow owner`.
+4. **Ambient nudge** — `hooks/session-start` adds a one-line reminder when a
+   bound session is on a long-lived `in-progress` task (`>= N` days or tagged
+   `long-lived`).
+
+KB stays **global, not task-scoped** — durable facts only (`user`, `org`,
+`products`, `processes`, `business`), never ephemeral progress (that stays in
+`updates/`).
 
 ## Why the work-atom already lines up
 
@@ -74,11 +105,12 @@ checkboxes double as flow's resumable phase state.
 - **Playbooks** — when a build *shape* recurs, save it as a flow playbook; each
   run replays the disciplined superpowers recipe as a fresh, reproducible
   session. Turns a one-off good build into a repeatable one.
-- **Owners** — for standing outcomes ("keep repo X green"), a flow owner ticks
-  autonomously and can run a superpowers debug/fix cycle each tick.
-- **Lessons are automatic.** "Carry lessons forward" is not a manual step — the
-  `flow done` sweep does it. Only hand-edit `kb/*.md` for a durable fact the
-  sweep might miss. KB is **global, not task-scoped** — durable facts only.
+- **Owners** — for standing outcomes ("keep repo X green", or weekly KB reviews
+  via `hooks/kb-checkpoint --weekly --run`), a flow owner ticks autonomously on
+  a schedule.
+- **Automatic + checkpointed lessons.** `flow done` sweeps finished tasks into
+  the KB automatically; mid-session KB checkpoints (`hooks/kb-checkpoint`,
+  phase gates, PreCompact, weekly review) cover long-lived tasks that stay open.
 
 ## What this is NOT
 

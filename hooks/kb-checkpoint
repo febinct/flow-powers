@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# kb-checkpoint — mid-session KB sweep helper for flow-powers (Issue #3).
+# Keeps durable lessons flowing into ~/.flow/kb/ for long-lived tasks that may
+# run for weeks without ever hitting `flow done`.
+#
+# Usage:
+#   hooks/kb-checkpoint [<slug>]               # checkpoint one task (or current bound task)
+#   hooks/kb-checkpoint --weekly [--days N] [--run]
+#                                              # weekly-review scan of in-progress tasks
+#                                              # open at least N days (default: 7)
+#
+# When `flow` supports mid-session KB checkpointing (Facets-cloud/flow#137:
+# `flow checkpoint --kb` or `flow kb-checkpoint`), this script invokes it
+# directly. Until then, it prints a concrete, non-destructive KB review
+# checklist without closing the task. Always exits 0.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=flow-lib.sh
+source "$HERE/flow-lib.sh"
+
+MODE="single"
+DAYS="${FLOW_POWERS_LONG_LIVED_DAYS:-7}"
+RUN_SWEEP=0
+TARGET_SLUG=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --weekly)
+      MODE="weekly"
+      shift
+      ;;
+    --days)
+      if [ $# -lt 2 ]; then
+        echo "kb-checkpoint: --days requires a numeric value; using default 7." >&2
+        DAYS=7
+        shift
+        continue
+      fi
+      DAYS="$2"
+      shift 2
+      ;;
+    --days=*)
+      DAYS="${1#--days=}"
+      shift
+      ;;
+    --run)
+      RUN_SWEEP=1
+      shift
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage:
+  kb-checkpoint [<slug>]                    mid-session KB checkpoint for one task
+  kb-checkpoint --weekly [--days N] [--run] find in-progress tasks open >= N days (default 7)
+EOF
+      exit 0
+      ;;
+    *)
+      TARGET_SLUG="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$DAYS" in
+  ''|*[!0-9]*) DAYS=7 ;;
+esac
+
+if ! command -v flow >/dev/null 2>&1; then
+  echo "kb-checkpoint: 'flow' not on PATH — nothing to check."
+  exit 0
+fi
+
+run_native_kb_checkpoint() {
+  local slug="$1"
+  if fp_flow_supports_kb_checkpoint; then
+    if [ "$FLOW_KB_CHECKPOINT_STYLE" = "flag" ]; then
+      fp_run_flow_with_session checkpoint --kb "$slug"
+      return $?
+    elif [ "$FLOW_KB_CHECKPOINT_STYLE" = "subcmd" ]; then
+      fp_run_flow_with_session kb-checkpoint "$slug"
+      return $?
+    fi
+  fi
+  return 2
+}
+
+if [ "$MODE" = "single" ]; then
+  fp_load_task "$TARGET_SLUG"
+  if [ "${TASK_BOUND:-0}" -ne 1 ]; then
+    echo "kb-checkpoint: no bound task found (pass a slug or run inside a bound flow session)."
+    exit 0
+  fi
+
+  if run_native_kb_checkpoint "$TASK_SLUG"; then
+    echo "kb-checkpoint: swept durable lessons for '${TASK_SLUG}' into ~/.flow/kb/ (task stays open)."
+    exit 0
+  fi
+
+  cat <<EOF
+kb-checkpoint (${TASK_SLUG}): installed 'flow' does not yet provide a mid-session KB checkpoint command (Facets-cloud/flow#137).
+Manual mid-session KB checkpoint (do NOT close the task):
+  1. Review recent notes in: ${TASK_UPDATES_DIR:-~/.flow/tasks/${TASK_SLUG}/updates}
+  2. Distill durable facts (decisions, conventions, constraints, gotchas) into ~/.flow/kb/{user,org,products,processes,business}.md
+  3. Keep task-local progress in updates/ — only global, durable facts belong in ~/.flow/kb/.
+EOF
+  exit 0
+fi
+
+# --- weekly review mode ------------------------------------------------------
+TSV="$(flow list tasks --status in-progress --format tsv 2>/dev/null || true)"
+if [ -z "$TSV" ]; then
+  echo "weekly KB review: no in-progress tasks found."
+  exit 0
+fi
+
+# Parse TSV dynamically by header name (slug, age_days, tags).
+CANDIDATES="$(printf '%s\n' "$TSV" | awk -F'\t' -v min_days="$DAYS" '
+  NR == 1 {
+    for (i = 1; i <= NF; i++) {
+      h = tolower($i)
+      if (h == "slug") c_slug = i
+      else if (h == "age_days") c_age = i
+      else if (h == "tags") c_tags = i
+    }
+    next
+  }
+  c_slug > 0 && $c_slug != "" {
+    slug = $c_slug
+    # Real `flow list tasks --format tsv` emits "" (intOrEmpty) for 0-day tasks.
+    age = (c_age > 0 ? ($c_age != "" ? $c_age + 0 : 0) : -1)
+    is_ll = 0
+    if (c_tags > 0 && $c_tags != "") {
+      n = split(tolower($c_tags), arr, /[,[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        t = arr[i]
+        sub(/^#/, "", t)
+        if (t == "long-lived") { is_ll = 1; break }
+      }
+    }
+    if (is_ll || (age >= min_days && min_days >= 0)) {
+      printf "%s\t%d\t%s\n", slug, age, (is_ll ? "long-lived" : "age")
+    }
+  }
+')"
+
+if [ -z "$CANDIDATES" ]; then
+  echo "weekly KB review: no in-progress tasks exceed ${DAYS} days (or carry #long-lived)."
+  exit 0
+fi
+
+HAS_NATIVE=0
+fp_flow_supports_kb_checkpoint && HAS_NATIVE=1
+
+echo "weekly KB review (threshold: >=${DAYS} days in-progress or #long-lived):"
+while IFS=$'\t' read -r slug age reason; do
+  [ -n "$slug" ] || continue
+  fp_load_task "$slug"
+  if [ "$age" -lt 0 ]; then
+    REF_TS="${TASK_SESSION_STARTED:-$TASK_CREATED_AT}"
+    age="$(fp_days_since "$REF_TS")"
+    [ -z "$age" ] && age="?"
+  fi
+  latest="${TASK_UPDATES_LATEST:-"(no updates)"}"
+  printf '  - %s (age: %sd, reason: %s, latest note: %s)\n' "$slug" "$age" "$reason" "$latest"
+  if [ "$RUN_SWEEP" -eq 1 ]; then
+    if [ "$HAS_NATIVE" -eq 1 ]; then
+      if run_native_kb_checkpoint "$slug" >/dev/null 2>&1; then
+        printf '      ok: mid-session KB checkpoint completed\n'
+      else
+        printf '      !! mid-session KB checkpoint failed — review %s manually\n' "${TASK_UPDATES_DIR:-updates/}"
+      fi
+    else
+      printf '      -> review %s and distill durable facts into ~/.flow/kb/*.md\n' "${TASK_UPDATES_DIR:-updates/}"
+    fi
+  fi
+done <<< "$CANDIDATES"
+
+if [ "$RUN_SWEEP" -eq 0 ]; then
+  if [ "$HAS_NATIVE" -eq 1 ]; then
+    echo "Run with --run to execute mid-session KB checkpoints across these tasks."
+  else
+    echo "Note: installed 'flow' lacks a mid-session KB checkpoint command (Facets-cloud/flow#137); review each task's updates/ and distill durable facts into ~/.flow/kb/*.md."
+  fi
+fi
+
+exit 0

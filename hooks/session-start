@@ -1,50 +1,60 @@
 #!/usr/bin/env bash
 # SessionStart hook for flow-powers.
 # Injects a short pointer so the coordinator runs the combined flow + superpowers
-# loop when real build work starts. Mirrors superpowers' Claude Code output shape.
-set -euo pipefail
+# loop when real build work starts, nudges long-lived tasks to run mid-session
+# KB checkpoints, and folds in any LSP readiness warning.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=flow-lib.sh
+source "$HERE/flow-lib.sh"
+
+fp_read_hook_stdin
+fp_load_task
 
 read -r -d '' MSG <<'EOF' || true
 flow-powers is installed. When you start or resume real implementation work
 (feature, non-trivial bug, migration) in this session, invoke the `flow-powers`
 skill FIRST. It runs the combined loop: flow (bind task, brief+KB, progress
-notes, `flow done`) for the outer loop, superpowers (brainstorm -> plan ->
-gated build -> finish) for the inner loop.
+notes, mid-session KB checkpoints, `flow done`) for the outer loop, superpowers
+(brainstorm -> plan -> gated build -> finish) for the inner loop.
 
 One rule: the plan doc under docs/superpowers/plans/ is canonical for HOW; the
 flow brief is canonical for WHY + status and links to the plan. Do not duplicate
-one into the other. Write a flow progress note at each phase gate (tests +
-review pass), and `flow done` at the end.
+one into the other. Write a flow progress note + mid-session KB checkpoint at
+each phase gate (tests + review pass), and `flow done` at the end.
 EOF
+
+# Long-lived task KB nudge: tasks that stay in-progress for >= N days (or carry
+# the `long-lived` tag) may never hit `flow done`, so remind the session to run
+# a mid-session KB checkpoint.
+if [ "${TASK_BOUND:-0}" -eq 1 ] && [ "${TASK_STATUS:-}" = "in-progress" ]; then
+  LL_DAYS="${FLOW_POWERS_LONG_LIVED_DAYS:-7}"
+  case "$LL_DAYS" in
+    ''|*[!0-9]*) LL_DAYS=7 ;;
+  esac
+  REF_TS="${TASK_SESSION_STARTED:-$TASK_CREATED_AT}"
+  AGE_DAYS="$(fp_days_since "$REF_TS")"
+  IS_LL=0
+  if fp_has_tag "long-lived"; then
+    IS_LL=1
+  elif [ -n "$AGE_DAYS" ] && [ "$AGE_DAYS" -ge "$LL_DAYS" ] 2>/dev/null; then
+    IS_LL=1
+  fi
+  if [ "$IS_LL" -eq 1 ]; then
+    AGE_LABEL="long-lived"
+    [ -n "$AGE_DAYS" ] && [ "$AGE_DAYS" -ge "$LL_DAYS" ] 2>/dev/null && AGE_LABEL="in-progress ${AGE_DAYS}d"
+    MSG="$MSG"$'\n\n'"Long-lived task (${TASK_SLUG}, ${AGE_LABEL}): this task may not hit \`flow done\` soon — run a mid-session KB checkpoint (\`\"$HERE/kb-checkpoint\" ${TASK_SLUG}\`) at gates so durable lessons still reach ~/.flow/kb/."
+  fi
+fi
 
 # Fold in an LSP readiness warning ONLY when an enabled language server's binary
 # is missing from PATH (the classic "LSP does nothing after resume" trap).
 # Silent when the stack is healthy. Never fatal.
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -x "$HERE/lsp-doctor" ]; then
   LSP_WARN="$("$HERE/lsp-doctor" --quiet 2>/dev/null || true)"
   [ -n "$LSP_WARN" ] && MSG="$MSG"$'\n\n'"$LSP_WARN"
 fi
 
-# JSON-escape (backslash, quote, newline).
-esc="${MSG//\\/\\\\}"
-esc="${esc//\"/\\\"}"
-esc="${esc//$'\n'/\\n}"
-
-# Emit in the shape the current platform actually consumes:
-#   Cursor      -> additional_context (snake_case)
-#   Claude Code -> hookSpecificOutput.additionalContext (nested)
-#   Copilot/SDK -> additionalContext (top-level)
-# Key Claude Code on CLAUDECODE, NOT CLAUDE_PLUGIN_ROOT: this hook installs into
-# user settings.json, and CLAUDE_PLUGIN_ROOT is set only for *plugin* hooks — so
-# keying on it would drop us to the SDK branch and Claude Code would ignore the
-# context. (flow's own user-settings hook emits hookSpecificOutput too.)
-if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
-  printf '{\n  "additional_context": "%s"\n}\n' "$esc"
-elif [ -n "${CLAUDECODE:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
-  printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "$esc"
-else
-  printf '{\n  "additionalContext": "%s"\n}\n' "$esc"
-fi
-
+fp_emit_context "SessionStart" "$MSG"
 exit 0

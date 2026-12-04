@@ -65,7 +65,11 @@ your codebase, team, and half-finished threads.
    re-reads the whole session transcript and writes durable facts (decisions,
    conventions, what got approved) into the KB. This is the compounding step —
    what one session learned is available to all future ones. (Requires a prior
-   `flow do` bind, since the sweep needs a transcript to read.)
+   `flow do` bind, since the sweep needs a transcript to read.) For
+   **long-lived tasks** that stay `in-progress` for weeks without hitting
+   `flow done`, `flow-powers` bridges the gap with mid-session KB checkpoints
+   (`hooks/kb-checkpoint`, wired at phase gates, PreCompact, and weekly
+   reviews).
 
 ### Commands you'll actually use
 ```

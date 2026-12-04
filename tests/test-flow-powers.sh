@@ -322,6 +322,178 @@ for m in flow superpowers context-mode claude-code-lsps playwright-mcp; do
 done
 [ "$allfound" = 1 ] && ok "X all 5 submodules in .gitmodules" || no "X submodules"
 
+echo "== long-lived tasks & mid-session KB checkpoints =="
+KBCHK="$REPO/hooks/kb-checkpoint"
+bash -n "$REPO/hooks/flow-lib.sh" "$HOOK" "$KBCHK" && ok "KB0 hook scripts pass bash -n" || no "KB0 bash -n"
+
+python3 - "$REPO/hooks/hooks.json" <<'PY' && ok "KB0b hooks.json SessionStart matcher includes resume" || no "KB0b hooks.json"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "resume" in d["hooks"]["SessionStart"][0]["matcher"], d
+PY
+
+MBIN="$TMP/mockbin"; mkdir -p "$MBIN"
+MLOG="$TMP/mock_flow.log"
+cat > "$MBIN/flow" <<'MOCK'
+#!/usr/bin/env bash
+set -uo pipefail
+LOG="${MOCK_FLOW_LOG:-/dev/null}"
+echo "CALL: $* (sid=${CLAUDE_CODE_SESSION_ID:-})" >> "$LOG"
+if [ $# -eq 0 ]; then
+  echo "flow — mock CLI"
+  echo "  flow show task [<ref>]"
+  echo "  flow list tasks [--status ...]"
+  [ "${MOCK_HAS_CHECKPOINT:-0}" = "1" ] && echo "  flow checkpoint [<ref>]"
+  [ "${MOCK_HAS_KB_SUBCMD:-0}" = "1" ] && echo "  flow kb-checkpoint [<ref>]"
+  exit 0
+fi
+case "$1" in
+  show)
+    shift; [ "${1:-}" = "task" ] && shift
+    ref="${1:-}"
+    if [ -z "$ref" ]; then
+      [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "${MOCK_BOUND:-0}" = "1" ] || exit 1
+    fi
+    if [ -n "$ref" ] && [ -f "${MOCK_TASK_DIR:-/nonexistent}/$ref.txt" ]; then
+      cat "${MOCK_TASK_DIR}/$ref.txt"
+      exit 0
+    fi
+    [ -n "${MOCK_SHOW_FILE:-}" ] && [ -f "$MOCK_SHOW_FILE" ] && { cat "$MOCK_SHOW_FILE"; exit 0; }
+    exit 1
+    ;;
+  checkpoint)
+    shift
+    if [ "${1:-}" = "--help" ]; then
+      echo "Usage of checkpoint:"
+      [ "${MOCK_HAS_KB_FLAG:-0}" = "1" ] && echo "  --kb   also sweep durable lessons into KB"
+      # Real Go flag.FlagSet exits 2 on --help (tests pipefail handling)
+      exit 2
+    fi
+    echo "checkpointed $*"
+    exit 0
+    ;;
+  kb-checkpoint)
+    shift
+    echo "kb-checkpointed $*"
+    exit 0
+    ;;
+  list)
+    shift
+    if [ "${1:-}" = "tasks" ] && [ -n "${MOCK_LIST_TSV:-}" ] && [ -f "$MOCK_LIST_TSV" ]; then
+      cat "$MOCK_LIST_TSV"
+      exit 0
+    fi
+    exit 0
+    ;;
+esac
+exit 1
+MOCK
+chmod +x "$MBIN/flow"
+MPATH="$MBIN:/usr/bin:/bin:/usr/sbin:$BIN"
+
+BRIEF="$TMP/tasks/demo/brief.md"; mkdir -p "$(dirname "$BRIEF")/updates"; echo "# b" > "$BRIEF"
+SHOWF="$TMP/show.txt"
+TODAY_ISO="$(date -u +%Y-%m-%dT00:00:00Z)"
+
+mkshow(){
+  local slug="$1" tags="$2" status="${3:-in-progress}" started="${4:-$TODAY_ISO}"
+  {
+    printf 'slug:          %s\n' "$slug"
+    printf 'status:        %s\n' "$status"
+    [ -n "$tags" ] && printf 'tags:          %s\n' "$tags"
+    printf 'session_started:       %s\n' "$started"
+    printf 'created:       %s\n' "$started"
+    printf 'brief:         %s\n' "$BRIEF"
+    printf 'updates:       (none)\n'
+  } > "$SHOWF"
+}
+
+# KB1: in-progress task open > 7 days -> SessionStart nudges with absolute kb-checkpoint path
+mkshow "old-stream" "" "in-progress" "2020-01-01T00:00:00Z"
+out="$(printf '{"session_id":"sid-1","source":"resume"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "Long-lived task (old-stream" "$c" && has "$REPO/hooks/kb-checkpoint" "$c" \
+  && ok "KB1 SessionStart nudges long-lived task (>7d) with absolute path" || no "KB1" "$c"
+
+# KB1b: #long-lived tag on 0-day task nudges; done status suppresses nudge
+mkshow "ll-zero" "#long-lived" "in-progress" "$TODAY_ISO"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "Long-lived task (ll-zero" "$c" \
+  && ok "KB1b #long-lived tag on 0-day task nudges" || no "KB1b" "$c"
+
+mkshow "done-old" "#long-lived" "done" "2020-01-01T00:00:00Z"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && ! has "Long-lived task" "$c" \
+  && ok "KB1c done task suppresses long-lived nudge" || no "KB1c" "$c"
+
+# KB2: fresh task (<7d, no tag) -> NO nudge
+mkshow "fresh-task" "" "in-progress" "$TODAY_ISO"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && ! has "Long-lived task" "$c" \
+  && ok "KB2 SessionStart silent on fresh task (<7d)" || no "KB2" "$c"
+
+# KB3: kb-checkpoint single task fallback (before flow#137)
+out="$(PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" MOCK_HAS_CHECKPOINT=0 "$KBCHK" fresh-task 2>&1)"; rc=$?
+has "Manual mid-session KB checkpoint" "$out" && has "~/.flow/kb/" "$out" && [ $rc -eq 0 ] \
+  && ok "KB3 kb-checkpoint single fallback prints checklist, exit 0" || no "KB3" "$out (rc=$rc)"
+
+# KB4: kb-checkpoint single task native `flow checkpoint --kb` (handles --help exit 2)
+: > "$MLOG"
+out="$(PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" MOCK_FLOW_LOG="$MLOG" \
+  MOCK_HAS_CHECKPOINT=1 MOCK_HAS_KB_FLAG=1 "$KBCHK" fresh-task 2>&1)"; rc=$?
+grep -q 'CALL: checkpoint --kb fresh-task' "$MLOG" && has "task stays open" "$out" && [ $rc -eq 0 ] \
+  && ok "KB4 kb-checkpoint invokes native flow checkpoint --kb" || no "KB4" "$out | $(cat "$MLOG")"
+
+# KB4b: kb-checkpoint single task native `flow kb-checkpoint` subcmd
+: > "$MLOG"
+out="$(PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" MOCK_FLOW_LOG="$MLOG" \
+  MOCK_HAS_CHECKPOINT=0 MOCK_HAS_KB_SUBCMD=1 "$KBCHK" fresh-task 2>&1)"; rc=$?
+grep -q 'CALL: kb-checkpoint fresh-task' "$MLOG" && [ $rc -eq 0 ] \
+  && ok "KB4b kb-checkpoint invokes native flow kb-checkpoint subcmd" || no "KB4b" "$out | $(cat "$MLOG")"
+
+# KB5: kb-checkpoint --weekly filters by age >= N OR exact long-lived tag (comma-separated, no substring false positive)
+MOCK_TDIR="$TMP/task-shows"; mkdir -p "$MOCK_TDIR"
+for s in old-one tagged-one fresh-one zero-day false-ll; do
+  printf 'slug: %s\nstatus: in-progress\nbrief: %s\nupdates: (none)\n' "$s" "$BRIEF" > "$MOCK_TDIR/$s.txt"
+done
+TSVF="$TMP/list.tsv"
+printf 'slug\tstatus\tage_days\ttags\nold-one\tin-progress\t14\t\ntagged-one\tin-progress\t2\tperf,long-lived\nfresh-one\tin-progress\t3\t\nzero-day\tin-progress\t\t\nfalse-ll\tin-progress\t1\tnot-long-lived\n' > "$TSVF"
+
+out="$(PATH="$MPATH" MOCK_LIST_TSV="$TSVF" MOCK_TASK_DIR="$MOCK_TDIR" MOCK_HAS_CHECKPOINT=0 "$KBCHK" --weekly --days 7 2>&1)"; rc=$?
+has "old-one" "$out" && has "tagged-one" "$out" && ! has "fresh-one" "$out" && ! has "false-ll" "$out" && ! has "zero-day" "$out" && [ $rc -eq 0 ] \
+  && ok "KB5 kb-checkpoint --weekly selects >=7d and exact long-lived, skips fresh/substring" || no "KB5" "$out (rc=$rc)"
+
+# KB5b: --days missing value does not hang; --days=0 includes empty-age_days 0-day task
+out="$(PATH="$MPATH" MOCK_LIST_TSV="$TSVF" MOCK_TASK_DIR="$MOCK_TDIR" "$KBCHK" --weekly --days 2>&1)"; rc=$?
+has "old-one" "$out" && [ $rc -eq 0 ] \
+  && ok "KB5b kb-checkpoint --weekly --days (missing value) safe fallback" || no "KB5b" "$out (rc=$rc)"
+
+out="$(PATH="$MPATH" MOCK_LIST_TSV="$TSVF" MOCK_TASK_DIR="$MOCK_TDIR" "$KBCHK" --weekly --days=0 2>&1)"; rc=$?
+has "zero-day" "$out" && has "tagged-one" "$out" && [ $rc -eq 0 ] \
+  && ok "KB5c kb-checkpoint --weekly --days=0 includes empty-age_days 0-day task" || no "KB5c" "$out (rc=$rc)"
+
+# KB6: kb-checkpoint --weekly --run invokes native flow checkpoint --kb on qualifying tasks only
+: > "$MLOG"
+out="$(PATH="$MPATH" MOCK_LIST_TSV="$TSVF" MOCK_TASK_DIR="$MOCK_TDIR" MOCK_FLOW_LOG="$MLOG" \
+  MOCK_HAS_CHECKPOINT=1 MOCK_HAS_KB_FLAG=1 "$KBCHK" --weekly --days 7 --run 2>&1)"; rc=$?
+grep -q 'CALL: checkpoint --kb old-one' "$MLOG" && grep -q 'CALL: checkpoint --kb tagged-one' "$MLOG" \
+  && ! grep -q 'CALL: checkpoint --kb fresh-one' "$MLOG" && ! grep -q 'CALL: checkpoint --kb false-ll' "$MLOG" && [ $rc -eq 0 ] \
+  && ok "KB6 kb-checkpoint --weekly --run sweeps qualifying tasks only" || no "KB6" "$out | $(cat "$MLOG")"
+
+# KB7: DESIGN.md documents long-lived tasks as a first-class case
+grep -qi "Long-lived tasks" "$REPO/docs/DESIGN.md" && ok "KB7 DESIGN.md documents long-lived tasks" || no "KB7 docs"
+
 echo ""
 printf 'TOTAL: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -114,21 +114,34 @@ Two lightweight **file writes** (not CLI — there is no `flow note`/`flow kb`).
 Get paths from `flow show task <slug>`; don't reconstruct them.
 - **After the plan exists:** add `**Plan:** docs/superpowers/plans/…md` to the
   brief, and write `~/.flow/tasks/<slug>/updates/YYYY-MM-DD-plan-written.md`.
-- **As superpowers clears each task/phase gate:** append
-  `~/.flow/tasks/<slug>/updates/YYYY-MM-DD-<phase>.md` — one line
-  (*"<phase> ✅ tests green, review clean — <what shipped>"*). These + the plan's
-  `- [ ]` checkboxes are what let a parked task resume cleanly, mitigating
-  superpowers' ~15-20 min session ceiling. Park freely.
+- **As superpowers clears each task/phase gate:**
+  1. Append `~/.flow/tasks/<slug>/updates/YYYY-MM-DD-<phase>.md` — one line
+     (*"<phase> ✅ tests green, review clean — <what shipped>"*). These + the
+     plan's `- [ ]` checkboxes let a parked task resume cleanly, mitigating
+     superpowers' ~15-20 min session ceiling. Park freely.
+  2. Run a **mid-session KB checkpoint** (`hooks/kb-checkpoint <slug>`):
+     invokes `flow checkpoint --kb` / `flow kb-checkpoint` once
+     `Facets-cloud/flow#137` lands, or prints a concise checklist to distill
+     durable lessons directly into `~/.flow/kb/*.md` without closing the task.
 
 ### 4. Close & compound — flow (turn the flywheel)
-After `finishing-a-development-branch` merges/PRs the work:
-- `flow done <slug>` — sweeps the session transcript into the KB (decisions,
-  conventions, what review approved). **Requires the step-1 bind**; if the task
-  was never truly worked, `flow archive <slug>` instead.
-- The sweep is automatic "lessons forward" — no manual step. If something is
-  durable but the sweep might miss it, edit the relevant `~/.flow/kb/*.md`
-  (`user`/`org`/`products`/`processes`/`business`) yourself. KB is **global, not
-  task-scoped** — durable facts only, never ephemeral progress (that's `updates/`).
+- **Finished tasks:** after `finishing-a-development-branch` merges/PRs the
+  work, run `flow done <slug>` — sweeps the session transcript into the KB
+  (decisions, conventions, what review approved). **Requires the step-1 bind**;
+  if the task was never truly worked, `flow archive <slug>` instead.
+- **Long-lived tasks (first-class case):** workstreams that run for weeks and
+  rarely or never hit `flow done` (optionally tagged `long-lived`) still feed
+  the KB at three natural points without closing:
+  1. **Phase gates** — `hooks/kb-checkpoint <slug>` right next to the progress
+     note.
+  2. **PreCompact hook** (see #2) — checkpoint durable lessons before context
+     compaction.
+  3. **Weekly review** — run `hooks/kb-checkpoint --weekly [--days 7] [--run]`
+     to sweep every task `in-progress` for at least N days (or tagged
+     `long-lived`) into `~/.flow/kb/`.
+- KB is **global, not task-scoped** — durable facts only
+  (`user`/`org`/`products`/`processes`/`business`), never ephemeral progress
+  (that's `updates/`).
 
 ---
 

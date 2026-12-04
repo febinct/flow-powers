@@ -37,8 +37,10 @@ phases. flow touches only the **edges**:
 2  Build         hand off to superpowers: brainstorming → writing-plans
                  (→ docs/superpowers/plans/*.md) → subagent-driven-development
                  → finishing-a-development-branch.  Let it drive.
-3  Mark trail    link plan in brief.md; append updates/…-phase-N.md at each gate
-4  Close         flow done <task>  → transcript swept into KB → next build smarter
+3  Mark trail    link plan in brief.md; append updates/…-phase-N.md + run
+                 hooks/kb-checkpoint at each gate
+4  Close / live  flow done <task> → transcript swept into KB; long-lived tasks
+                 feed the KB via phase-gate + weekly checkpoints (hooks/kb-checkpoint --weekly)
 ```
 
 **The one rule (prevents drift):** the **plan doc** (`docs/superpowers/plans/…md`,
@@ -156,7 +158,8 @@ flow-powers/
 │   ├── duckdb-analysis/          SQL over data files via a bundled DuckDB uv tool
 │   └── arch-diagram-builder/     JSON IR → self-contained themeable HTML diagram
 │                                 (engine.mjs, diagram.mjs, template.html, examples/)
-├── hooks/                        session-start (pointer + LSP warning), lsp-doctor, hooks.json
+├── hooks/                        session-start (pointer + KB nudge + LSP),
+│                                 flow-lib.sh, kb-checkpoint, lsp-doctor, hooks.json
 ├── .claude-plugin/               plugin.json + marketplace.json (makes the repo installable)
 ├── install.sh                    idempotent installer (skills, hook, stack, backups)
 ├── docs/                         HOW-IT-WORKS.md, DESIGN.md, diagrams/
@@ -173,18 +176,24 @@ never the vendored copies. Update with `git submodule update --remote`.
 <summary><b>Hooks</b></summary>
 
 flow-powers registers **one** hook of its own — a **SessionStart** hook
-(`hooks/session-start`, wired via `hooks/hooks.json`, matcher `startup|clear|compact`).
+(`hooks/session-start`, wired via `hooks/hooks.json`, matcher `startup|resume|clear|compact`).
 On each fire it:
 
 - injects a short pointer telling the session to run the `flow-powers` skill;
+- nudges long-lived `in-progress` tasks (`>= 7` days or `#long-lived`) to run a
+  mid-session KB checkpoint;
 - folds in a readiness warning from `hooks/lsp-doctor` when an enabled LSP's
   server binary is missing from PATH — so a dead LSP surfaces instead of failing
   silently;
 - emits the shape the host consumes: `hookSpecificOutput` for Claude Code,
   `additional_context` for Cursor, top-level `additionalContext` otherwise.
 
-`hooks/lsp-doctor` is a helper you can also run directly — it checks every
-enabled LSP's server binary and prints fix commands. It is not a registered hook.
+Two companion CLI helpers live in `hooks/` (not registered hooks):
+- `hooks/lsp-doctor` — checks every enabled LSP's server binary and prints fix
+  commands.
+- `hooks/kb-checkpoint` — runs a mid-session KB checkpoint for one task
+  (`hooks/kb-checkpoint [<slug>]`) or a weekly review over long-lived tasks
+  (`hooks/kb-checkpoint --weekly [--days 7] [--run]`).
 
 Separately, **flow** installs its own SessionStart + UserPromptSubmit hooks (its
 task binding + drift anchor). Those belong to flow, not this plugin.
