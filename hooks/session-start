@@ -1,50 +1,89 @@
 #!/usr/bin/env bash
 # SessionStart hook for flow-powers.
-# Injects a short pointer so the coordinator runs the combined flow + superpowers
-# loop when real build work starts. Mirrors superpowers' Claude Code output shape.
-set -euo pipefail
+# Injects a short, mode-aware pointer so the coordinator runs the right loop
+# (build mode vs. research/ops mode) and folds in any LSP readiness warning.
+# Mirrors superpowers' Claude Code output shape. Always exits 0.
+set -uo pipefail
 
-read -r -d '' MSG <<'EOF' || true
-flow-powers is installed. When you start or resume real implementation work
-(feature, non-trivial bug, migration) in this session, invoke the `flow-powers`
-skill FIRST. It runs the combined loop: flow (bind task, brief+KB, progress
-notes, `flow done`) for the outer loop, superpowers (brainstorm -> plan ->
-gated build -> finish) for the inner loop.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=flow-lib.sh
+source "$HERE/flow-lib.sh"
+
+fp_read_hook_stdin
+fp_load_task
+fp_detect_mode
+
+case "$TASK_MODE" in
+  build)
+    read -r -d '' MSG <<EOF || true
+flow-powers is installed (mode: build, task: ${TASK_SLUG}). Invoke the \`flow-powers\`
+skill FIRST. It runs the build loop: flow (brief+KB, progress notes, \`flow done\`)
+for the outer loop, superpowers (brainstorm -> plan -> gated build -> finish)
+for the inner loop.
 
 One rule: the plan doc under docs/superpowers/plans/ is canonical for HOW; the
 flow brief is canonical for WHY + status and links to the plan. Do not duplicate
 one into the other. Write a flow progress note at each phase gate (tests +
-review pass), and `flow done` at the end.
+review pass), and \`flow done\` at the end.
 EOF
+    ;;
+
+  research)
+    EXP_DIR="${TASK_UPDATES_DIR:-updates}"
+    read -r -d '' MSG <<EOF || true
+flow-powers is installed (mode: research/ops, task: ${TASK_SLUG}). Invoke the
+\`flow-powers\` skill FIRST and run the research/ops loop (no git repo, plan doc,
+or branch applies):
+
+Loop: hypothesis -> probe or experiment (write down the stated go/no-go gate
+BEFORE running) -> measure -> log the result as a flow progress note -> decide
+(go, drop, or revise) -> KB sweep of the lesson.
+
+One rule: an experiment log in ${EXP_DIR}/ is canonical for HOW; the flow brief
+is canonical for WHY + status and links to the log. Do not force a code-shaped
+plan doc or branch finish onto this work.
+EOF
+    ;;
+
+  ask)
+    read -r -d '' MSG <<EOF || true
+flow-powers is installed (mode: unset, task: ${TASK_SLUG}). Invoke the \`flow-powers\`
+skill FIRST. This task's work_dir is not yet a clear git repo or non-git ops dir
+and has no mode tag — ask the user ONCE whether this task uses:
+- build mode (git repo -> superpowers plan in docs/superpowers/plans/ + branch finish)
+- research/ops mode (no repo -> hypothesis/probe/go-no-go gate + experiment log in updates/)
+Then persist the choice with \`flow update task ${TASK_SLUG} --tag mode:build\` or
+\`flow update task ${TASK_SLUG} --tag mode:research\` (or \`mode:ops\`).
+EOF
+    ;;
+
+  *)
+    read -r -d '' MSG <<'EOF' || true
+flow-powers is installed. When you start or resume substantive work in this
+session, invoke the `flow-powers` skill FIRST. It binds a flow task (brief+KB,
+progress notes, `flow done`) and picks the inner loop that fits the work:
+- Build mode (git repo: feature, non-trivial bug, migration): superpowers
+  (brainstorm -> plan in docs/superpowers/plans/ -> gated build -> finish).
+- Research / ops mode (no git repo, or tag `mode:research` / `mode:ops`:
+  experiments, benchmarks, cloud ops, spikes): hypothesis -> probe/experiment
+  (with a pre-stated go/no-go gate) -> measure -> experiment log in updates/ ->
+  decide -> KB sweep.
+
+One rule: the plan doc (build mode) or experiment log in updates/ (research/ops
+mode) is canonical for HOW; the flow brief is canonical for WHY + status and
+links to it. Do not duplicate one into the other. Write a flow progress note at
+each phase gate, and `flow done` at the end.
+EOF
+    ;;
+esac
 
 # Fold in an LSP readiness warning ONLY when an enabled language server's binary
 # is missing from PATH (the classic "LSP does nothing after resume" trap).
 # Silent when the stack is healthy. Never fatal.
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -x "$HERE/lsp-doctor" ]; then
   LSP_WARN="$("$HERE/lsp-doctor" --quiet 2>/dev/null || true)"
   [ -n "$LSP_WARN" ] && MSG="$MSG"$'\n\n'"$LSP_WARN"
 fi
 
-# JSON-escape (backslash, quote, newline).
-esc="${MSG//\\/\\\\}"
-esc="${esc//\"/\\\"}"
-esc="${esc//$'\n'/\\n}"
-
-# Emit in the shape the current platform actually consumes:
-#   Cursor      -> additional_context (snake_case)
-#   Claude Code -> hookSpecificOutput.additionalContext (nested)
-#   Copilot/SDK -> additionalContext (top-level)
-# Key Claude Code on CLAUDECODE, NOT CLAUDE_PLUGIN_ROOT: this hook installs into
-# user settings.json, and CLAUDE_PLUGIN_ROOT is set only for *plugin* hooks — so
-# keying on it would drop us to the SDK branch and Claude Code would ignore the
-# context. (flow's own user-settings hook emits hookSpecificOutput too.)
-if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
-  printf '{\n  "additional_context": "%s"\n}\n' "$esc"
-elif [ -n "${CLAUDECODE:-}" ] && [ -z "${COPILOT_CLI:-}" ]; then
-  printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "$esc"
-else
-  printf '{\n  "additionalContext": "%s"\n}\n' "$esc"
-fi
-
+fp_emit_context "SessionStart" "$MSG"
 exit 0

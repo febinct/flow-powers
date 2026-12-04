@@ -66,6 +66,11 @@ your codebase, team, and half-finished threads.
    conventions, what got approved) into the KB. This is the compounding step —
    what one session learned is available to all future ones. (Requires a prior
    `flow do` bind, since the sweep needs a transcript to read.)
+4. **Build vs. research/ops modes:** when a bound task's `work_dir` is a git
+   repo (or tagged `mode:build`), `flow-powers` runs the superpowers build
+   loop; when `work_dir` is not a git repo (or tagged `mode:research` /
+   `mode:ops`), it runs a hypothesis → probe (pre-stated go/no-go gate) →
+   measure → experiment log in `updates/` → decide → KB sweep loop instead.
 
 ### Commands you'll actually use
 ```

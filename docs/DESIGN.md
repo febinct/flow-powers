@@ -30,20 +30,39 @@ richer, so the next brainstorm is sharper. **That compounding is the product** �
 not any single linear pass. Design decisions below all serve keeping the
 flywheel turning.
 
+## Two modes: Build vs. Research/Ops
+
+Not every bound flow task is a git-repo build. Running benchmarks, evaluating
+ideas against a measurable gate, operating cloud resources, and research spikes
+have no git repo, no plan doc, and no branch to finish. Forcing the build loop
+onto them causes the agent to either invent a code-shaped plan or drop the loop
+altogether — losing the flow half of the flywheel (binding, notes, KB).
+
+flow-powers therefore supports **two inner loops** sharing the same flow outer
+loop:
+
+| Concern | **Build mode** | **Research / Ops mode** |
+|---|---|---|
+| Applies when | `mode:build` tag, or `work_dir` is inside a git repo | `mode:research` / `mode:ops` tag, or `work_dir` is not a git repo |
+| Ambiguous `work_dir` | Ask once at bind time, then tag with `mode:build` or `mode:research` |
+| *What / why* + status + memory | **flow** (`brief.md`, `updates/`, `~/.flow/kb/*.md`) | **flow** (`brief.md`, `updates/`, `~/.flow/kb/*.md`) |
+| *How* — canonical artefact | Plan doc (`docs/superpowers/plans/YYYY-MM-DD-<feature>.md`, git-tracked) | Experiment log in `updates/` (`updates/YYYY-MM-DD-experiment-log.md`) |
+| Inner loop | **superpowers** (`brainstorming` → `writing-plans` → gated build → `finishing-a-development-branch`) | `hypothesis` → `probe/experiment` (pre-stated go/no-go gate) → `measure` → `log` → `decide` (go/drop/revise) |
+| Gate | Tests pass + review clean + `verification-before-completion` (+ Playwright MCP for UI) | Measured evidence against the go/no-go gate written *before* running |
+
+`hooks/session-start` inspects the bound task's tags and `work_dir` and names
+the applicable mode directly, rather than pushing the build loop everywhere.
+
 ## Division of labor (don't blur the two)
 
-| Concern | Owner | Lives at |
-|---|---|---|
-| *What / why* + status + cross-session memory | **flow** | `~/.flow/tasks/<slug>/brief.md`, `updates/`, `~/.flow/kb/*.md` |
-| *How* — spec, plan, execution, verification | **superpowers** | its skill chain + `docs/superpowers/plans/YYYY-MM-DD-<feature>.md` (repo, git-tracked) |
+**In build mode, superpowers owns the HOW end to end.** Its skills already are
+the methodology; flow-powers does **not** re-invent or micromanage its phases.
+flow touches only the *edges* — bind at the start, mark the trail at gates,
+close at the end.
 
-**superpowers owns the HOW end to end.** Its skills already are the methodology;
-flow-powers does **not** re-invent or micromanage its phases. flow touches only
-the *edges* — bind at the start, mark the trail at gates, close at the end.
-
-The one rule against drift: **plan doc = canonical for HOW**; **flow brief =
-canonical for WHY + status** and links to the plan. Never duplicate either into
-the other.
+The one rule against drift: **plan doc (build) or experiment log in `updates/`
+(research/ops) = canonical for HOW**; **flow brief = canonical for WHY +
+status** and links to it. Never duplicate either into the other.
 
 ## The seams (where flow touches superpowers — only the edges)
 

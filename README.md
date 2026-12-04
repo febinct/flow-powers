@@ -28,23 +28,27 @@ brainstorm smarter. **That compounding is the point.**
 
 ## The loop
 
-superpowers owns the **HOW** end to end — flow-powers does not micromanage its
-phases. flow touches only the **edges**:
+flow-powers picks the inner loop that fits the task — **build mode** for git
+repos (superpowers owns the HOW end to end) or **research/ops mode** when there
+is no repo, plan doc, or branch (detected from `mode:research` / `mode:ops` /
+`mode:build` tags or whether `work_dir` is a git repo). flow touches only the
+**edges**:
 
 ```
 1  Bind & load   flow do --here <task>   MANDATORY — binds session, flips status,
-                 enables the KB sweep; brief + KB auto-inject as a warm start
-2  Build         hand off to superpowers: brainstorming → writing-plans
-                 (→ docs/superpowers/plans/*.md) → subagent-driven-development
-                 → finishing-a-development-branch.  Let it drive.
-3  Mark trail    link plan in brief.md; append updates/…-phase-N.md at each gate
-4  Close         flow done <task>  → transcript swept into KB → next build smarter
+                 enables the KB sweep; brief + KB auto-inject; SessionStart names mode
+2  Execute       Build mode (git repo): hand off to superpowers (brainstorming →
+                 writing-plans → subagent-driven-development → finish).
+                 Research/Ops mode (no repo): hypothesis → probe/experiment
+                 (pre-stated go/no-go gate) → measure → experiment log → decide.
+3  Mark trail    link plan or experiment log in brief.md; append updates/…md at gates
+4  Close         flow done <task>  → transcript swept into KB → next session smarter
 ```
 
 **The one rule (prevents drift):** the **plan doc** (`docs/superpowers/plans/…md`,
-git-tracked with the code) is canonical for **HOW**; the **flow brief** is
-canonical for **WHY + status** and *links* to the plan. Never duplicate one into
-the other.
+build mode) or **experiment log** (`updates/YYYY-MM-DD-experiment-log.md`,
+research/ops mode) is canonical for **HOW**; the **flow brief** is canonical for
+**WHY + status** and *links* to it. Never duplicate one into the other.
 
 > Notes and KB are **markdown files you write** (`updates/*.md`, `kb/*.md`) —
 > `flow note` / `flow kb` are not commands. The lifecycle is gated on `flow do`:
@@ -173,10 +177,12 @@ never the vendored copies. Update with `git submodule update --remote`.
 <summary><b>Hooks</b></summary>
 
 flow-powers registers **one** hook of its own — a **SessionStart** hook
-(`hooks/session-start`, wired via `hooks/hooks.json`, matcher `startup|clear|compact`).
+(`hooks/session-start`, wired via `hooks/hooks.json`, matcher `startup|resume|clear|compact`).
 On each fire it:
 
-- injects a short pointer telling the session to run the `flow-powers` skill;
+- inspects the bound flow task's tags (`mode:research`, `mode:ops`, `mode:build`)
+  and `work_dir` (git repo vs. non-git) and injects the matching loop pointer
+  (build mode vs. research/ops mode);
 - folds in a readiness warning from `hooks/lsp-doctor` when an enabled LSP's
   server binary is missing from PATH — so a dead LSP surfaces instead of failing
   silently;

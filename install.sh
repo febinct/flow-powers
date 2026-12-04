@@ -61,27 +61,37 @@ import json, os, sys, shutil, time
 settings_path, hook_cmd = sys.argv[1], sys.argv[2]
 data = {}
 if os.path.exists(settings_path):
-    shutil.copy(settings_path, settings_path + ".bak." + time.strftime("%Y%m%d%H%M%S"))
     with open(settings_path) as f:
         data = json.load(f) or {}
 hooks = data.setdefault("hooks", {})
 starts = hooks.setdefault("SessionStart", [])
 cmd = f'"{hook_cmd}"'
-exists = any(
-    h.get("command") == cmd
-    for entry in starts for h in entry.get("hooks", [])
-)
-if exists:
-    print("  ok: hook already registered")
-else:
+matcher = "startup|resume|clear|compact"
+changed = False
+found = False
+for entry in starts:
+    if any(h.get("command") == cmd for h in entry.get("hooks", [])):
+        found = True
+        if entry.get("matcher") != matcher:
+            entry["matcher"] = matcher
+            changed = True
+            print(f"  ok: hook matcher updated to '{matcher}'")
+        else:
+            print("  ok: hook already registered")
+        break
+if not found:
     starts.append({
-        "matcher": "startup|clear|compact",
+        "matcher": matcher,
         "hooks": [{"type": "command", "command": cmd, "async": False}],
     })
+    changed = True
+    print(f"  ok: hook registered in {settings_path}")
+if changed:
+    if os.path.exists(settings_path):
+        shutil.copy(settings_path, settings_path + ".bak." + time.strftime("%Y%m%d%H%M%S"))
     os.makedirs(os.path.dirname(settings_path), exist_ok=True)
     with open(settings_path, "w") as f:
         json.dump(data, f, indent=2)
-    print(f"  ok: hook registered in {settings_path}")
 PY
 
 # --- 4. productivity stack: context-mode + LSP parser plugins ----------------

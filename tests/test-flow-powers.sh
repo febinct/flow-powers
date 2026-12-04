@@ -322,6 +322,110 @@ for m in flow superpowers context-mode claude-code-lsps playwright-mcp; do
 done
 [ "$allfound" = 1 ] && ok "X all 5 submodules in .gitmodules" || no "X submodules"
 
+echo "== research/ops vs build mode selection =="
+bash -n "$REPO/hooks/flow-lib.sh" "$HOOK" && ok "M0 hook scripts pass bash -n" || no "M0 bash -n"
+
+python3 - "$REPO/hooks/hooks.json" <<'PY' && ok "M0b hooks.json SessionStart matcher includes resume" || no "M0b hooks.json"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "resume" in d["hooks"]["SessionStart"][0]["matcher"], d
+PY
+
+MBIN="$TMP/mockbin"; mkdir -p "$MBIN"
+cat > "$MBIN/flow" <<'MOCK'
+#!/usr/bin/env bash
+set -uo pipefail
+if [ "${1:-}" = "show" ] && [ "${2:-}" = "task" ]; then
+  [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ "${MOCK_BOUND:-0}" = "1" ] || exit 1
+  [ -n "${MOCK_SHOW_FILE:-}" ] && [ -f "$MOCK_SHOW_FILE" ] && { cat "$MOCK_SHOW_FILE"; exit 0; }
+fi
+exit 1
+MOCK
+chmod +x "$MBIN/flow"
+MPATH="$MBIN:/usr/bin:/bin:/usr/sbin:$BIN"
+
+GITDIR="$TMP/my repo dir"; mkdir -p "$GITDIR/.git" "$GITDIR/packages/app"
+WTDIR="$TMP/worktree"; mkdir -p "$WTDIR"; echo "gitdir: $GITDIR/.git/worktrees/wt" > "$WTDIR/.git"
+OPSDIR="$TMP/ops-bench"; mkdir -p "$OPSDIR"
+BRIEF="$TMP/tasks/demo/brief.md"; mkdir -p "$(dirname "$BRIEF")/updates"; echo "# b" > "$BRIEF"
+SHOWF="$TMP/show.txt"
+
+mkshow(){
+  local slug="$1" wd="$2" tags="$3"
+  {
+    printf 'slug:          %s\n' "$slug"
+    printf 'status:        in-progress\n'
+    printf 'work_dir:      %s\n' "$wd"
+    [ -n "$tags" ] && printf 'tags:          %s\n' "$tags"
+    printf 'brief:         %s\n' "$BRIEF"
+    printf 'updates:       (none)\n'
+  } > "$SHOWF"
+}
+
+# M1: git repo subdir (with spaces + registry annotation) -> build mode
+mkshow "repo-task" "$GITDIR/packages/app  [known: my-repo, origin: git@example.com:a/b.git]" ""
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: build, task: repo-task" "$c" && has "docs/superpowers/plans/" "$c" \
+  && ok "M1 git repo subdir (spaces + registry annotation) -> build mode" || no "M1" "$c"
+
+# M1b: git worktree (.git file) -> build mode
+mkshow "wt-task" "$WTDIR" ""
+out="$(printf '{"session_id":"sid-1","source":"resume"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: build, task: wt-task" "$c" \
+  && ok "M1b git worktree (.git file) -> build mode" || no "M1b" "$c"
+
+# M2: non-git work_dir -> research/ops mode (no superpowers plan/branch push)
+mkshow "bench-task" "$OPSDIR" ""
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: research/ops, task: bench-task" "$c" && has "go/no-go gate" "$c" \
+  && has "experiment log" "$c" && ! has "docs/superpowers/plans/" "$c" \
+  && ok "M2 non-git work_dir -> research/ops mode (no plan doc push)" || no "M2" "$c"
+
+# M3: git repo work_dir + #mode:research tag -> tag overrides to research/ops
+mkshow "spike-task" "$GITDIR" "#mode:research #perf"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: research/ops, task: spike-task" "$c" \
+  && ok "M3 #mode:research tag overrides git repo work_dir" || no "M3" "$c"
+
+# M3b: case-insensitive #MODE:OPS tag -> research/ops
+mkshow "ops-task" "$GITDIR" "#MODE:OPS"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: research/ops, task: ops-task" "$c" \
+  && ok "M3b #MODE:OPS tag (case-insensitive) -> research/ops mode" || no "M3b" "$c"
+
+# M4: non-git work_dir + #mode:build tag -> tag overrides to build
+mkshow "build-override" "$OPSDIR" "#mode:build"
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: build, task: build-override" "$c" \
+  && ok "M4 #mode:build tag overrides non-git work_dir" || no "M4" "$c"
+
+# M5: missing work_dir + no mode tag -> ask once at bind time
+mkshow "ambig-task" "$TMP/does-not-exist" ""
+out="$(printf '{"session_id":"sid-1","source":"startup"}' \
+  | CLAUDE_CONFIG_DIR="$TMP/A" PATH="$MPATH" MOCK_BOUND=1 MOCK_SHOW_FILE="$SHOWF" \
+    env -u CLAUDE_CODE_SESSION_ID "${CCENV[@]}" "$HOOK" 2>&1)"
+c="$(ctx "$out")"
+valid_json "$out" && has "mode: unset, task: ambig-task" "$c" && has "ask the user ONCE" "$c" \
+  && ok "M5 missing work_dir + no tag -> ask once at bind time" || no "M5" "$c"
+
 echo ""
 printf 'TOTAL: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
